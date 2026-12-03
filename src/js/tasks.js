@@ -2,8 +2,8 @@
    Unfinished tasks stay on top; completed tasks sink to the bottom greyed out.
 
    Claiming / completing calls a Google Apps Script Web App (see
-   apps-script/Code.gs). Successful writes are confirmed by re-reading the
-   sheet rather than trusting the response, so it works even with CORS. */
+   apps-script/Code.gs). The response is used to report validation errors,
+   and successful writes are confirmed by re-reading the sheet. */
 
 (function () {
   'use strict';
@@ -14,12 +14,13 @@
   var PENDING_POLL_MS = 1500;
 
   // Paste the deployed Apps Script Web App URL here:
-  var TASKS_API_URL = 'https://script.google.com/macros/s/AKfycbwSTWNJKR9WUfOueXBYzNnP2-o-S2NOO4HFmxa_ko98xkjn5PQ7qtPkLLH8S4xlUTxMoA/exec';
+  var TASKS_API_URL = 'https://script.google.com/macros/s/AKfycbyjCR-nt2_Cq4oAyFenmn_ntTYibLEigPamDQrjytPirIxHQPtBXP8Uu0HwZ-paFZeX/exec';
 
   var pending = null;
   var modalCtx = null;
   var modalClosable = true;
   var revealedTask = null;
+  var rosterNames = null;
 
   /* === helpers === */
 
@@ -41,16 +42,34 @@
 
   function setModal(html, closable) {
     modalClosable = closable !== false;
+    var modal = document.querySelector('.modal');
+    if (modal) modal.classList.remove('error');
     document.getElementById('modal-body').innerHTML = html;
     document.getElementById('modal-close').style.display = modalClosable ? '' : 'none';
     document.getElementById('modal-overlay').classList.add('open');
     document.body.classList.add('modal-open');
   }
 
+  function shakeModal() {
+    var modal = document.querySelector('.modal');
+    if (!modal || typeof modal.animate !== 'function') return;
+    modal.animate([
+      { transform: 'translateX(0)' },
+      { transform: 'translateX(-8px)' },
+      { transform: 'translateX(8px)' },
+      { transform: 'translateX(-6px)' },
+      { transform: 'translateX(6px)' },
+      { transform: 'translateX(-3px)' },
+      { transform: 'translateX(3px)' },
+      { transform: 'translateX(0)' },
+    ], { duration: 360, easing: 'ease' });
+  }
+
   function closeModal() {
     if (!modalClosable) return;
     document.getElementById('modal-overlay').classList.remove('open');
     document.body.classList.remove('modal-open');
+    document.getElementById('modal-body').innerHTML = '';
     modalCtx = null;
     pending = null;
   }
@@ -84,32 +103,73 @@
       '</div>',
       true
     );
+    var modal = document.querySelector('.modal');
+    if (modal) modal.classList.add('error');
+    shakeModal();
+  }
+
+  function nameOptionsHtml() {
+    var html = '<option value="" disabled selected>choose your name</option>';
+    (rosterNames || []).forEach(function (name) {
+      html += '<option value="' + escapeAttr(name) + '">' + escapeHtml(name) + '</option>';
+    });
+    return html;
   }
 
   function openClaim(action, task) {
+    if (!TASKS_API_URL) {
+      showError('Claiming isn\'t connected yet. Add your Apps Script Web App URL to TASKS_API_URL in src/js/tasks.js.');
+      return;
+    }
+
     var verb = action === 'reclaim' ? 'Reclaim' : 'Claim';
+    var hasRoster = !!(rosterNames && rosterNames.length);
     modalCtx = { action: action, task: task, name: '' };
     setModal(
       '<h2 class="modal-title">' + verb + ' task</h2>' +
       '<p class="modal-text">' + escapeHtml(task) + '</p>' +
       '<form id="modal-form" class="modal-form">' +
         '<label class="modal-label" for="modal-name">your name</label>' +
-        '<input id="modal-name" class="modal-input" type="text" autocomplete="off" required>' +
+        '<select id="modal-name" class="modal-input"' + (hasRoster ? '' : ' disabled') + ' required>' +
+          (hasRoster ? nameOptionsHtml() : '<option value="" disabled selected>loading names\u2026</option>') +
+        '</select>' +
         '<div class="modal-actions">' +
           '<button type="button" class="modal-btn ghost" data-modal="cancel">cancel</button>' +
-          '<button type="submit" class="modal-btn primary">' + verb.toLowerCase() + '</button>' +
+          '<button type="submit" class="modal-btn primary"' + (hasRoster ? '' : ' disabled') + '>' + verb.toLowerCase() + '</button>' +
         '</div>' +
       '</form>',
       true
     );
 
     var form = document.getElementById('modal-form');
+    var select = document.getElementById('modal-name');
+    var submitBtn = form.querySelector('button[type="submit"]');
+
+    if (!hasRoster) {
+      loadRoster().then(function (names) {
+        if (!modalCtx || document.getElementById('modal-name') !== select) return;
+        if (!names || !names.length) {
+          showError('The name list couldn\'t be loaded. Refresh the page and try again.');
+          return;
+        }
+        select.innerHTML = nameOptionsHtml();
+        select.disabled = false;
+        submitBtn.disabled = false;
+        select.focus();
+      });
+    } else {
+      select.focus();
+    }
+
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      var name = document.getElementById('modal-name').value.trim();
-      if (name) startAction(action, task, name);
+      var name = select.value;
+      if (!name) {
+        showError('Choose your name before claiming a task.');
+        return;
+      }
+      startAction(action, task, name);
     });
-    document.getElementById('modal-name').focus();
   }
 
   function openDone(task, name) {
@@ -129,15 +189,33 @@
   /* === backend === */
 
   function postAction(payload) {
-    if (!TASKS_API_URL) return;
-    try {
-      fetch(TASKS_API_URL, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload),
+    return fetch(TASKS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    });
+  }
+
+  function loadRoster() {
+    if (!TASKS_API_URL) return Promise.resolve(rosterNames);
+    var url = TASKS_API_URL + (TASKS_API_URL.indexOf('?') === -1 ? '?' : '&') + '_=' + Date.now();
+    return fetch(url)
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        if (data && data.ok && Array.isArray(data.names) && data.names.length) {
+          rosterNames = data.names;
+        }
+        return rosterNames;
+      })
+      .catch(function () {
+        return rosterNames;
       });
-    } catch (err) { /* fire and forget — confirmation comes from the sheet */ }
   }
 
   function startAction(action, task, name) {
@@ -145,16 +223,40 @@
       showError('Claiming isn\'t connected yet. Add your Apps Script Web App URL to TASKS_API_URL in src/js/tasks.js.');
       return;
     }
-    postAction({ action: action, task: task, name: name });
-    pending = { action: action, task: task, name: name, startedAt: Date.now() };
+
+    pending = null;
     showSaving();
-    load().then(schedulePendingPoll);
+
+    postAction({ action: action, task: task, name: name }).then(function (result) {
+      if (result && result.ok === false) {
+        showError(result.message || result.error || 'The sheet rejected that update.');
+        load();
+        return;
+      }
+      pending = {
+        action: action,
+        task: task,
+        name: (result && result.name) || name,
+        startedAt: Date.now(),
+      };
+      load().then(schedulePendingPoll);
+    }).catch(function () {
+      // The write may still have gone through; fall back to watching the sheet.
+      pending = { action: action, task: task, name: name, startedAt: Date.now(), fallback: true };
+      load().then(schedulePendingPoll);
+    });
   }
 
   function schedulePendingPoll() {
     if (!pending) return;
     setTimeout(function () {
-      if (pending) load().then(schedulePendingPoll);
+      if (!pending) return;
+      if (Date.now() - pending.startedAt > CONFIRM_TIMEOUT_MS) {
+        pending = null;
+        showError('The sheet didn\'t show the change in time. Check the sheet, then try again.');
+        return;
+      }
+      load().then(schedulePendingPoll);
     }, PENDING_POLL_MS);
   }
 
@@ -166,9 +268,9 @@
     if (pending.action === 'claim' || pending.action === 'reclaim') {
       var wantName = LeaderboardScoring.normalizeName(pending.name).toLowerCase();
       var claimed = matches.filter(function (t) {
-        return !t.completed && t.name &&
-          LeaderboardScoring.normalizeName(t.name).toLowerCase() === wantName &&
-          t.days_claimed === 0;
+        if (t.completed || !t.name || t.days_claimed !== 0) return false;
+        if (pending.fallback) return true;
+        return LeaderboardScoring.normalizeName(t.name).toLowerCase() === wantName;
       })[0];
       if (claimed) {
         pending = null;
@@ -364,10 +466,14 @@
       if (e.key === 'Escape') closeModal();
     });
 
+    loadRoster();
     load();
     setInterval(load, REFRESH_MS);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) load();
+      if (!document.hidden) {
+        loadRoster();
+        load();
+      }
     });
   });
 })();

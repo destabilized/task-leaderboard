@@ -34,15 +34,16 @@ in addition, to incentivize underclassmen to do more tasks, there are additional
 - **vanilla js + css**, no build step, no dependencies
 - **google sheets** published csv export
 - **5s client-side polling** (no backend, no sse, no server)
-- **google apps script** web app for writes (claim/done), optional
+- **google apps script** web app for the name dropdown and writes (claim/done)
 
 ## claiming tasks
 
 `/tasks/` lets students update the sheet from the browser:
 
-- **claim** — an unclaimed task shows a `claim` button. clicking it asks for a
-  name, then writes the name and today's date into the `Name` / `Start Date`
-  columns.
+- **claim** — an unclaimed task shows a `claim` button. clicking it lets you
+  pick your name from the sheet's `Name` dropdown, then writes the name and
+  today's date into the `Name` / `Start Date` columns. the dropdown is built
+  from that column's data validation.
 - **done** — a claimed task shows a `done` button that writes today's date into
   the `End Date` column.
 - **reclaim** — if a task has been claimed for more than 6 *school* days, a
@@ -61,11 +62,14 @@ since the browser can't edit a sheet directly. to set it up:
    access: anyone*, then deploy and copy the `/exec` url.
 4. paste that url into `TASKS_API_URL` at the top of `src/js/tasks.js`.
 
+after changing `Code.gs`, redeploy a **new version** of the web app for the
+changes to take effect (deploy → manage deployments → edit → new version).
+
 if `TASKS_API_URL` is empty, the tasks page still works as a read-only view
 but clicking claim/done shows a setup reminder.
 
 ## getting started (if you want to make something like this as well)
-view `src/js/scoring.js` and change whatever needs to be changed. (sheet url, grades, websites, bonus points, etc.)
+view `src/js/scoring.js` and change whatever needs to be changed. (sheet url, grades, websites, bonus points, etc.) the claim backend and sheet id live in `apps-script/Code.gs`.
 
 format a google sheet like the image below:
 ![google sheet formatting](src/imgs/example.webp)
